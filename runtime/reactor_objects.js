@@ -29,6 +29,9 @@ Game_Temp.prototype.initialize = function() {
     this._animationQueue = [];
     this._balloonQueue = [];
     this._lastActionData = [0, 0, 0, 0, 0, 0];
+    if (typeof ReactorCommonEventHooks !== "undefined" && ReactorCommonEventHooks.clearPending) {
+        ReactorCommonEventHooks.clearPending(false);
+    }
 };
 
 Game_Temp.prototype.isPlaytest = function() {
@@ -807,7 +810,8 @@ Game_Variables.prototype.clear = function() {
 };
 
 Game_Variables.prototype.value = function(variableId) {
-    return this._data[variableId] || 0;
+    const value = this._data[variableId];
+    return typeof value === "string" ? value : (value || 0);
 };
 
 Game_Variables.prototype.setValue = function(variableId, value) {

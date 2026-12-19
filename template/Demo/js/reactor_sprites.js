@@ -3970,8 +3970,18 @@ Sprite_AnimationMV.prototype.setup = function(
     }
 };
 
+// The project's Animation Frame Rate (Database › System 2 › Advanced Settings, System.json `advanced.animationFps`):
+// 15, 20, 30 or 60 pictures a second. With none set it is RPG Maker's 15 (a picture every 4 of the game's 60
+// frames), so an imported game's events, timed to its animations, keep their timing; new projects start at 30
+// (owner, 2026-12-16: 15 "looks really laggy"). A plugin that sets its own rate (YEP_CoreEngine's) still wins.
+Sprite_AnimationMV.FRAME_RATES = [15, 20, 30, 60];
+Sprite_AnimationMV.frameRate = function() {
+    const fps = Number(window.$dataSystem && $dataSystem.advanced && $dataSystem.advanced.animationFps);
+    return Sprite_AnimationMV.FRAME_RATES.includes(fps) ? fps : 15;
+};
+
 Sprite_AnimationMV.prototype.setupRate = function() {
-    this._rate = 4;
+    this._rate = 60 / Sprite_AnimationMV.frameRate();
 };
 
 // Draw the first frame the moment the sprite enters the tree (sheets are
@@ -4761,8 +4771,21 @@ Sprite_Gauge.prototype.flashingColor2 = function() {
     return [0, 0, 255, 48];
 };
 
+Sprite_Gauge.prototype.customPoolDef = function() {
+    if (typeof this._statusType === "string" && this._statusType.startsWith("pool:")) {
+        return typeof Game_BattlerBase !== "undefined"
+            ? Game_BattlerBase.customPoolDef(this._statusType.slice(5))
+            : null;
+    }
+    return null;
+};
+
 Sprite_Gauge.prototype.isValid = function() {
     if (this._battler) {
+        const pool = this.customPoolDef();
+        if (pool) {
+            return this._battler.hasPool(pool.id);
+        }
         if (this._statusType === "tp" && !this._battler.isPreserveTp()) {
             return $gameParty.inBattle();
         } else {
@@ -4774,6 +4797,10 @@ Sprite_Gauge.prototype.isValid = function() {
 
 Sprite_Gauge.prototype.currentValue = function() {
     if (this._battler) {
+        const pool = this.customPoolDef();
+        if (pool) {
+            return this._battler.pool(pool.id);
+        }
         switch (this._statusType) {
             case "hp":
                 return this._battler.hp;
@@ -4790,6 +4817,10 @@ Sprite_Gauge.prototype.currentValue = function() {
 
 Sprite_Gauge.prototype.currentMaxValue = function() {
     if (this._battler) {
+        const pool = this.customPoolDef();
+        if (pool) {
+            return this._battler.poolMax(pool.id);
+        }
         switch (this._statusType) {
             case "hp":
                 return this._battler.mhp;
@@ -4805,6 +4836,10 @@ Sprite_Gauge.prototype.currentMaxValue = function() {
 };
 
 Sprite_Gauge.prototype.label = function() {
+    const pool = this.customPoolDef();
+    if (pool) {
+        return pool.abbr || pool.name || "";
+    }
     switch (this._statusType) {
         case "hp":
             return TextManager.hpA;
@@ -4822,6 +4857,10 @@ Sprite_Gauge.prototype.gaugeBackColor = function() {
 };
 
 Sprite_Gauge.prototype.gaugeColor1 = function() {
+    const pool = this.customPoolDef();
+    if (pool) {
+        return (Array.isArray(pool.color) && pool.color[0]) || ColorManager.normalColor();
+    }
     switch (this._statusType) {
         case "hp":
             return ColorManager.hpGaugeColor1();
@@ -4837,6 +4876,10 @@ Sprite_Gauge.prototype.gaugeColor1 = function() {
 };
 
 Sprite_Gauge.prototype.gaugeColor2 = function() {
+    const pool = this.customPoolDef();
+    if (pool) {
+        return (Array.isArray(pool.color) && pool.color[1]) || ColorManager.normalColor();
+    }
     switch (this._statusType) {
         case "hp":
             return ColorManager.hpGaugeColor2();
@@ -4950,6 +4993,13 @@ Sprite_Gauge.prototype.setupLabelFont = function() {
 Sprite_Gauge.prototype.measureLabelWidth = function() {
     this.setupLabelFont();
     const labels = [TextManager.hpA, TextManager.mpA, TextManager.tpA];
+    if (typeof Game_BattlerBase !== "undefined" && Game_BattlerBase.customPools) {
+        for (const def of Game_BattlerBase.customPools()) {
+            if (def && (def.abbr || def.name)) labels.push(def.abbr || def.name);
+        }
+    }
+    const cur = this.label();
+    if (cur) labels.push(cur);
     const widths = labels.map(str => this.bitmap.measureTextWidth(str));
     return Math.ceil(Math.max(...widths));
 };
@@ -7111,12 +7161,13 @@ Spriteset_Map.prototype.updateReactor3DLights = function(state) {
 //-----------------------------------------------------------------------------
 // Flat lighting
 //
-// The same lighting model the 3D pass uses, composited in two dimensions: one
-// multiply sprite carrying the ambient level — darkness is a colour the world
-// is multiplied by, never a bitmap with holes punched through it — and a
-// container of additive light sprites above it, sharing the 3D pass's own
-// falloff pictures so a lamp reads the same in either renderer. Native lights
-// only: a lighting plugin's 2D overlay is its own and stays untouched.
+// The same lighting model the 3D pass uses, composited in two dimensions: a
+// multiply layer carrying the ambient level plus each light's illumination — so
+// darkness dims the world while lights reveal the floor and sprites beneath
+// them even at darkness 0 — and a container of additive haze sprites above it,
+// sharing the 3D pass's own falloff pictures so a lamp reads the same in either
+// renderer. Native lights only: a lighting plugin's 2D overlay is its own and
+// stays untouched.
 
 /** The falloff pictures as PIXI textures, shared across every spriteset. */
 function reactorFlatLightTexture(kind) {
@@ -7152,11 +7203,17 @@ Spriteset_Map.prototype.updateReactorLighting2D = function() {
         state.cameraZoom = cameraZoom;
     }
     const ambient = Reactor3D.ambientFor($dataMap);
-    state.darkness.tint = Reactor3D.flatAmbientTint(ambient);
+    const ambientTint = Reactor3D.flatAmbientTint(ambient);
     state.darkness.width = Graphics.width;
     state.darkness.height = Graphics.height;
 
-    this.syncReactorFlatLights(state, Reactor3D.nativeLights($dataMap).concat(Reactor3D.modelEffectLights()));
+    this.syncReactorFlatLights(
+        state,
+        Reactor3D.nativeLights($dataMap).concat(Reactor3D.modelEffectLights()),
+        ambient,
+        ambientTint,
+        cameraZoom
+    );
     this.keepReactorLighting2DOnTop();
 };
 
@@ -7174,12 +7231,35 @@ Spriteset_Map.prototype.createReactorLighting2D = function() {
     // the lights along with the world — the same parent the 3D pass chose.
     this.addChild(darkness);
     this.addChild(glow);
-    this._reactorFlatLights = { darkness, glow, sprites: [] };
+    this._reactorFlatLights = {
+        darkness,
+        glow,
+        sprites: [],
+        lightMapStage: null,
+        lightMapAmbient: null,
+        lightMapLights: null,
+        lightMapSprites: [],
+        lightMapTexture: null,
+        lightMapW: 0,
+        lightMapH: 0,
+        lightMapContextGen: -1
+    };
 };
 
 Spriteset_Map.prototype.destroyReactorLighting2D = function() {
     const state = this._reactorFlatLights;
     if (!state) return;
+    if (state.darkness && typeof PIXI !== "undefined" && state.darkness.texture !== PIXI.Texture.WHITE) {
+        state.darkness.texture = PIXI.Texture.WHITE;
+    }
+    if (state.lightMapStage) {
+        state.lightMapStage.destroy({ children: true, texture: false, textureSource: false });
+        state.lightMapStage = null;
+    }
+    if (state.lightMapTexture) {
+        state.lightMapTexture.destroy(true);
+        state.lightMapTexture = null;
+    }
     for (const part of [state.darkness, state.glow]) {
         if (part.parent) part.parent.removeChild(part);
         part.destroy({ children: true, texture: false, textureSource: false });
@@ -7191,14 +7271,25 @@ Spriteset_Map.prototype.destroyReactorLighting2D = function() {
  * Pool the light sprites and place this frame's lights into them.
  *
  * Sprites are reused in order and the leftovers hidden, so a steady map
- * allocates nothing per frame; every sprite shares one of two textures, so
- * hundreds of lights batch into a couple of draws. A light whose reach cannot
- * touch the screen is skipped before it costs a sprite at all.
+ * allocates nothing per frame; every sprite shares one of three textures, so
+ * hundreds of lights batch into a couple of draws. When ambient darkness is
+ * active, the same lights also render into a half-res multiply lightmap so
+ * lit areas reveal the floor and characters underneath even at darkness 0.
  */
-Spriteset_Map.prototype.syncReactorFlatLights = function(state, lights) {
+Spriteset_Map.prototype.syncReactorFlatLights = function(state, lights, ambient, ambientTint, cameraZoom) {
     const tw = $gameMap.tileWidth();
     const th = $gameMap.tileHeight();
     const margin = 96;
+    const modes = typeof PIXI !== "undefined" ? PIXI.BLEND_MODES : null;
+    const addMode = modes && modes.ADD !== undefined ? modes.ADD : "add";
+    const resolvedTint = ambientTint !== undefined ? ambientTint : 0xffffff;
+    const zoom = cameraZoom || 1;
+    const renderer = typeof Graphics !== "undefined" && Graphics._app ? Graphics._app.renderer : null;
+    const glLost = !!(renderer && renderer.gl && renderer.gl.isContextLost && renderer.gl.isContextLost());
+    const canLightMap = resolvedTint !== 0xffffff && !!renderer && !glLost
+        && typeof PIXI !== "undefined" && !!PIXI.RenderTexture && typeof PIXI.RenderTexture.create === "function";
+    const ambIntensity = Math.max(0, Math.min(1, Number(ambient && ambient.intensity) || 0));
+    const hazeScale = canLightMap ? (0.25 + 0.75 * ambIntensity) : 1;
     let used = 0;
     for (const light of lights) {
         const x = $gameMap.adjustX(light.x) * tw;
@@ -7209,14 +7300,15 @@ Spriteset_Map.prototype.syncReactorFlatLights = function(state, lights) {
         let sprite = state.sprites[used];
         if (!sprite) {
             sprite = new PIXI.Sprite();
-            const modes = PIXI.BLEND_MODES;
-            sprite.blendMode = modes && modes.ADD !== undefined ? modes.ADD : "add";
+            sprite.blendMode = addMode;
             state.glow.addChild(sprite);
             state.sprites.push(sprite);
         }
         const beam = light.type === Reactor3D.LIGHT_BEAM;
         const spot = light.type === Reactor3D.LIGHT_SPOT || beam;
-        sprite.texture = reactorFlatLightTexture(beam ? "beam" : spot ? "cone" : "round");
+        const texture = reactorFlatLightTexture(beam ? "beam" : spot ? "cone" : "round");
+        const tint = light.colour !== undefined ? light.colour : 0xffffff;
+        sprite.texture = texture;
         sprite.visible = true;
         if (spot) {
             // Source at the anchor, beam extending up the texture; yaw
@@ -7225,8 +7317,8 @@ Spriteset_Map.prototype.syncReactorFlatLights = function(state, lights) {
             // A beam is as wide at the far end as at the source.
             sprite.anchor.set(0.5, 1);
             const spread = ((light.angle || 45) * Math.PI) / 360;
-            const width = light.width === undefined ? Reactor3D.DEFAULT_BEAM_WIDTH : light.width;
-            sprite.width = Math.max(2, beam ? width * tw : 2 * Math.tan(spread) * reach);
+            const beamWidth = light.width === undefined ? Reactor3D.DEFAULT_BEAM_WIDTH : light.width;
+            sprite.width = Math.max(2, beam ? beamWidth * tw : 2 * Math.tan(spread) * reach);
             sprite.height = Math.max(2, reach);
             sprite.rotation = Math.PI - ((light.yaw || 0) * Math.PI) / 180;
         } else {
@@ -7235,12 +7327,75 @@ Spriteset_Map.prototype.syncReactorFlatLights = function(state, lights) {
             sprite.width = sprite.height = Math.max(2, reach * 2);
         }
         sprite.position.set(x, y);
-        sprite.tint = light.colour !== undefined ? light.colour : 0xffffff;
-        sprite.alpha = Reactor3D.flatLightOpacity(light);
+        sprite.tint = tint;
+        sprite.alpha = Reactor3D.flatLightOpacity(light) * hazeScale;
+
+        if (canLightMap) {
+            if (!state.lightMapStage) {
+                state.lightMapStage = new PIXI.Container();
+                state.lightMapStage.__rrUpdatesChildren = true;
+                state.lightMapAmbient = new PIXI.Sprite(PIXI.Texture.WHITE);
+                state.lightMapLights = new PIXI.Container();
+                state.lightMapLights.__rrUpdatesChildren = true;
+                state.lightMapStage.addChild(state.lightMapAmbient);
+                state.lightMapStage.addChild(state.lightMapLights);
+            }
+            let lmSprite = state.lightMapSprites[used];
+            if (!lmSprite) {
+                lmSprite = new PIXI.Sprite();
+                lmSprite.blendMode = addMode;
+                state.lightMapLights.addChild(lmSprite);
+                state.lightMapSprites.push(lmSprite);
+            }
+            lmSprite.texture = texture;
+            lmSprite.visible = true;
+            lmSprite.anchor.set(sprite.anchor.x, sprite.anchor.y);
+            lmSprite.width = sprite.width;
+            lmSprite.height = sprite.height;
+            lmSprite.rotation = sprite.rotation;
+            lmSprite.position.set(x, y);
+            lmSprite.tint = tint;
+            lmSprite.alpha = Math.max(0, Math.min(1, Number(light.intensity ?? 1)));
+        }
         used++;
     }
     for (let i = used; i < state.sprites.length; i++) {
         state.sprites[i].visible = false;
+    }
+    for (let i = used; i < state.lightMapSprites.length; i++) {
+        state.lightMapSprites[i].visible = false;
+    }
+
+    if (canLightMap && used > 0 && state.lightMapStage) {
+        const gw = Math.max(1, Graphics.width);
+        const gh = Math.max(1, Graphics.height);
+        const rw = Math.max(1, Math.ceil(gw / 2));
+        const rh = Math.max(1, Math.ceil(gh / 2));
+        const gen = Reactor3D.contextGeneration || 0;
+        if (!state.lightMapTexture || state.lightMapW !== rw || state.lightMapH !== rh || state.lightMapContextGen !== gen) {
+            if (state.lightMapTexture) state.lightMapTexture.destroy(true);
+            state.lightMapTexture = PIXI.RenderTexture.create({ width: rw, height: rh, resolution: 1 });
+            state.lightMapW = rw;
+            state.lightMapH = rh;
+            state.lightMapContextGen = gen;
+        }
+        state.lightMapStage.scale.set(rw / gw, rh / gh);
+        state.lightMapAmbient.width = gw;
+        state.lightMapAmbient.height = gh;
+        state.lightMapAmbient.tint = resolvedTint;
+        state.lightMapLights.scale.set(zoom, zoom);
+        renderer.render({ container: state.lightMapStage, target: state.lightMapTexture, clear: true });
+        if (state.darkness.texture !== state.lightMapTexture) state.darkness.texture = state.lightMapTexture;
+        state.darkness.tint = 0xffffff;
+        state.darkness.width = gw;
+        state.darkness.height = gh;
+    } else {
+        if (typeof PIXI !== "undefined" && state.darkness.texture !== PIXI.Texture.WHITE) {
+            state.darkness.texture = PIXI.Texture.WHITE;
+        }
+        state.darkness.tint = resolvedTint;
+        state.darkness.width = Graphics.width;
+        state.darkness.height = Graphics.height;
     }
 };
 
@@ -7315,23 +7470,41 @@ Spriteset_Map.prototype.keepReactor3DLightsOnTop = function() {
  * takes a bounded few, so the nearest come first.
  */
 Spriteset_Map.prototype.reactor3DCompany = function() {
-    const list = [];
     // Through the player's own eyes nobody is shown through a wall: the corridor opened for
     // someone behind it was a see-through band across the wall in front of the face.
-    if (typeof Reactor3D !== "undefined" && Reactor3D.Camera && Reactor3D.Camera.currentState && Reactor3D.Camera.currentState().mode === "firstPerson") return list;
+    const mode = typeof Reactor3D !== "undefined" && Reactor3D.Camera && Reactor3D.Camera.currentState ? Reactor3D.Camera.currentState().mode : "";
+    if (mode === "firstPerson") {
+        const empty = this._rrCompanyEmpty || (this._rrCompanyEmpty = []);
+        empty.length = 0;
+        return empty;
+    }
+    const tick = typeof Graphics !== "undefined" ? Graphics.frameCount : -1;
+    const px = $gamePlayer.x, py = $gamePlayer.y, pg = $gamePlayer._reactorGround;
+    const cache = this._rrCompanyCache;
+    if (cache && cache.map === $gameMap && cache.px === px && cache.py === py && cache.pg === pg && cache.mode === mode
+        && tick >= 0 && tick >= cache.at && tick - cache.at < 4) {
+        return cache.list;
+    }
+    const list = cache ? cache.list : [];
+    list.length = 0;
     if ($gamePlayer.followers) for (const follower of $gamePlayer.followers().visibleFollowers()) list.push(follower);
-    const px = $gamePlayer.x, py = $gamePlayer.y, reach = Reactor3D.CUTAWAY_COMPANY_REACH;
-    const events = [];
+    const reach = Reactor3D.CUTAWAY_COMPANY_REACH;
+    const propBase = (typeof Reactor3D !== "undefined" && Reactor3D.PROP_EVENT_BASE) || 10000;
+    const pairs = this._rrCompanyPairs || (this._rrCompanyPairs = []);
+    pairs.length = 0;
     for (const event of $gameMap.events()) {
+        if ((event._eventId || 0) >= propBase) continue;
         if (event.isTransparent() || (!event.characterName() && !event.tileId())) continue;
         const d = Math.abs(event.x - px) + Math.abs(event.y - py);
+        if (d > reach) continue;
         // Someone a floor or more below (in the house whose roof the player stands on) is not shown through it.
-        if (Number.isFinite(event._reactorGround) && Number.isFinite($gamePlayer._reactorGround)
-            && $gamePlayer._reactorGround - event._reactorGround > Reactor3D.CUTAWAY_COMPANY_BELOW) continue;
-        if (d <= reach) events.push([d, event]);
+        if (Number.isFinite(event._reactorGround) && Number.isFinite(pg)
+            && pg - event._reactorGround > Reactor3D.CUTAWAY_COMPANY_BELOW) continue;
+        pairs.push({ d, event });
     }
-    events.sort((a, b) => a[0] - b[0]);
-    for (const [, event] of events) list.push(event);
+    if (pairs.length > 1) pairs.sort((a, b) => a.d - b.d);
+    for (let i = 0; i < pairs.length; i++) list.push(pairs[i].event);
+    this._rrCompanyCache = { map: $gameMap, px, py, pg, mode, at: tick, list };
     return list;
 };
 

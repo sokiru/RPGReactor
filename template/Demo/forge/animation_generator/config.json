@@ -9,26 +9,23 @@
   "activeLayerId": null,
   "previewMode": "single",
   "previewSingle": {
-    "categoryId": "elements",
-    "animationId": "frost-crystal",
+    "categoryId": "object",
+    "animationId": "rock",
     "params": {
-      "crystalColor": "#6bc7f1",
-      "glintColor": "#d941e9",
+      "color": "#7af0ff",
+      "edgeWidth": 2,
+      "scale": 0.6,
       "centerX": 0.5,
       "centerY": 0.5,
-      "size": 0.56,
-      "armCount": 11,
-      "branchDepth": 1,
-      "shimmerCycles": 5,
-      "sparkleCount": 19,
-      "lineWidth": 2,
-      "glowIntensity": 0.05,
-      "tiltX": 45,
-      "tiltY": 100,
-      "tiltZ": 11,
-      "cycX": -2,
-      "cycY": -2,
-      "cycZ": 3
+      "glow": 0.5,
+      "tiltX": 0,
+      "tiltY": 0,
+      "tiltZ": 0,
+      "cycX": 0,
+      "cycY": 1,
+      "cycZ": 0,
+      "texture": "",
+      "textureOpacity": 1
     }
   }
 }

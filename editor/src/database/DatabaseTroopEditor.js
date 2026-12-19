@@ -1921,7 +1921,10 @@ class DatabaseTroopEditor {
                 return;
             }
             if (command.code === 111) {
-                this.getCommandEditor('conditionalBranch', ConditionalBranchEditor).show(null, insertCommands, { troop: this.currentTroop });
+                const branchOptions = command.reactor === 'Once'
+                    ? { troop: this.currentTroop, initialConditionType: 19, defaultOnceScope: 'global', existingCommands: page.list, createElse: false }
+                    : { troop: this.currentTroop, defaultOnceScope: 'global', existingCommands: page.list };
+                this.getCommandEditor('conditionalBranch', ConditionalBranchEditor).show(null, insertCommands, branchOptions);
                 return;
             }
             if (command.code === 112 || command.code === 413) {
@@ -2618,7 +2621,12 @@ class DatabaseTroopEditor {
         const db = this.databaseManager;
         switch (cmd.code) {
             case 331: case 332: case 342: {
-                const amount = p[2] === 0 ? p[3] : `${tt('Variable')} #${p[3]}`;
+                const maxSlot = cmd.code === 331 ? 5 : 4;
+                const amount = p[2] === 0
+                    ? p[3]
+                    : p[2] === 2
+                        ? `${p[3] ?? 0}–${p[maxSlot] ?? p[3] ?? 0}`
+                        : `${tt('Variable')} #${p[3]}`;
                 return `${this.enemySlotLabel(p[0])}: ${p[1] === 0 ? '+' : '-'}${amount}`;
             }
             case 333: {

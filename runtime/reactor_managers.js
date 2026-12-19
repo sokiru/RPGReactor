@@ -5227,6 +5227,9 @@ BattleManager.startBattle = function() {
     $gameSystem.onBattleStart();
     $gameParty.onBattleStart(this._preemptive);
     $gameTroop.onBattleStart(this._surprise);
+    if (typeof ReactorCommonEventHooks !== "undefined") {
+        ReactorCommonEventHooks.run("preBattle", { preemptive: this._preemptive, surprise: this._surprise });
+    }
     this.displayStartMessages();
     ReactorEvents.emit("battleStart", { preemptive: this._preemptive, surprise: this._surprise });
 };
@@ -5494,6 +5497,9 @@ BattleManager.startAction = function() {
     this._phase = "action";
     this._action = action;
     this._targets = targets;
+    if (typeof ReactorCommonEventHooks !== "undefined") {
+        ReactorCommonEventHooks.run("preAction", { subject, action, targets: targets.slice() });
+    }
     subject.cancelMotionRefresh();
     subject.useItem(action.item());
     this._action.applyGlobal();
@@ -5511,6 +5517,9 @@ BattleManager.updateAction = function() {
 };
 
 BattleManager.endAction = function() {
+    if (typeof ReactorCommonEventHooks !== "undefined") {
+        ReactorCommonEventHooks.run("postAction", { subject: this._subject, action: this._action });
+    }
     ReactorEvents.emit("actionEnd", { subject: this._subject });
     this._logWindow.endAction(this._subject);
     this._phase = "turn";
@@ -5627,6 +5636,9 @@ BattleManager.checkAbort = function() {
 };
 
 BattleManager.processVictory = function() {
+    if (typeof ReactorCommonEventHooks !== "undefined") {
+        ReactorCommonEventHooks.run("preVictory", {});
+    }
     $gameParty.removeBattleStates();
     $gameParty.performVictory();
     this.playVictoryMe();
@@ -5686,6 +5698,9 @@ BattleManager.processAbort = function() {
 };
 
 BattleManager.processDefeat = function() {
+    if (typeof ReactorCommonEventHooks !== "undefined") {
+        ReactorCommonEventHooks.run("preDefeat", {});
+    }
     this.displayDefeatMessage();
     this.playDefeatMe();
     if (this._canLose) {
@@ -5709,6 +5724,12 @@ BattleManager.endBattle = function(result) {
         $gameSystem.onBattleEscape();
     }
     $gameTemp.clearCommonEventReservation();
+    if (typeof ReactorCommonEventHooks !== "undefined") {
+        if (result === 0) {
+            ReactorCommonEventHooks.reserve("postVictory");
+        }
+        ReactorCommonEventHooks.reserve("postBattle");
+    }
     ReactorEvents.emit("battleEnd", { result, escaped: !!this._escaped });
 };
 

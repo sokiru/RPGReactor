@@ -78,6 +78,18 @@
             plugins: ['VisuMZ_1_EventsMoveCore', 'MOG_CharacterMotion']
         },
         {
+            id: 'commonEventHooks', tier: 'basic', flag: 'rrFeatures.commonEventHooks', default: true,
+            label: 'Common Event Hooks',
+            description: 'Run chosen Common Events on battle, combat, death, menu, save and shop moments.',
+            plugins: ['VisuMZ_1_EventsMoveCore', 'YEP_CommonEventMenu', 'CGMZ_CommonEventTriggers*']
+        },
+        {
+            id: 'customResourcePools', tier: 'basic', flag: 'rrFeatures.customResourcePools', default: true,
+            label: 'Custom Resource Pools',
+            description: 'Extra battler resource pools (such as Stamina or Rage), skill costs, gauges and formula access.',
+            plugins: ['VisuMZ_1_SkillsStatesCore', 'YEP_SkillCore']
+        },
+        {
             id: 'mapBattles', tier: 'advanced', flag: 'rrFeatures.mapBattles', default: true,
             label: 'On-Map Battles',
             description: 'Tactical, Action and First Person battles on the map. Off, every battle uses the battle screen.',

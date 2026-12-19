@@ -45,7 +45,12 @@
             const viewport = R.battleRoomShared !== false && R.sharedContextAvailable?.() ? R.acquireViewport?.() : null;
             this.view = viewport && viewport.isShared?.() ? viewport : null;
             if (this.view) this.renderer = this.view.renderer();
-            else { this.renderer = new T.WebGLRenderer({ antialias: false, alpha: false, preserveDrawingBuffer: true }); this.renderer.setPixelRatio(1); }
+            else {
+                this.renderer = new T.WebGLRenderer({ antialias: false, alpha: false, preserveDrawingBuffer: true });
+                this.renderer.setPixelRatio(1);
+                R.setShaderErrorChecks?.(this.renderer);
+                R.IntegerSort?.install?.(this.renderer);
+            }
             this.resize(960, 540);
             this.uniforms = {
                 rrLightCount: {value:0}, rrAmbient:{value:new Float32Array([1,1,1])},
@@ -161,8 +166,17 @@
                 if(key.startsWith('prop:')){record.sequence=R.propAnimationList(spec);record.sequenceIndex=0;record.animationStart=this.frame;record.animationFrame=this.frame;}
                 if (!key.startsWith('prop:') && !key.startsWith('event:')) BattleRoomView.prepareMotions(record);
                 record.shadowSize = Math.max(e.x, e.z, .001) * record.scale * .85;
-                this.light(object); this.scene.add(object); this.ensureShadow(key, record); this.place(key, position);
+                this.light(object);
+                if (!key.startsWith('prop:') && !key.startsWith('event:') && R.cutawayMarkMaterials) { object.__rrCutBody = true; R.cutawayMarkMaterials(object); }
+                this.scene.add(object); this.ensureShadow(key, record); this.place(key, position);
+                if (R.BareBones) R.BareBones.apply(object);
                 // Models cast in the shared shadow rows: props hold still, battlers move.
+                const isStaticProp = key.startsWith('prop:') && !(record.rules && record.rules.length) && !(record.sequence && record.sequence.length);
+                record.isStaticProp = isStaticProp;
+                if (isStaticProp) {
+                    object.updateMatrixWorld(true);
+                    record.matricesHeld = true;
+                }
                 if (R.Shadows && this.settings.projection !== '2d') R.Shadows.markCaster(object, !key.startsWith('prop:') || R.modelCasterMoves?.({ eventId: () => R.PROP_EVENT_BASE }, record.rules) || record.sequence?.length > 0);
             } catch (error) { record.error = String(error); this.assets.warn?.(error); }
         }
@@ -178,6 +192,7 @@
                 record.shadowLift = lift;
             }
             if (record.object) {
+                record.matricesHeld = false;
                 const p = record.position;
                 // Seen from above, a picture's height and its lift both read as
                 // depth up the screen: a battler stands with its feet on its pose
@@ -436,10 +451,14 @@
         }
         updateShadow(record) {
             const shadow = record.shadow, object = record.object; if (!shadow) return;
+            if (!object || object.visible === false || (this._shadowed && !record.billboard)) {
+                shadow.visible = false;
+                return;
+            }
             let opacity = 1;
             if (object) object.traverse(node => { const m = node.material; if (opacity === 1 && m && !Array.isArray(m) && m.transparent) opacity = m.opacity; });
             if (record.dissolve) opacity = Math.min(opacity, record.dissolveShadow ?? 1);
-            shadow.visible = !!object && object.visible !== false && opacity > .02 && !(this._shadowed && !record.billboard);
+            shadow.visible = opacity > .02;
             shadow.material.opacity = .55 * Math.min(1, opacity) / (1 + (record.shadowLift || 0) * .6);
         }
         /**
@@ -1429,15 +1448,20 @@
             this.world.setAnimationFrame(Math.floor(this.frame/30));
             for(const r of this.billboards.values())this.applyRecoil(r);
             for(const r of this.models.values())if(r.dissolve)this.updateDissolve(r);
-            for(const r of [...this.models.values(),...this.billboards.values()])if(r.shadow)this.updateShadow(r);
+            for(const r of this.models.values())if(r.shadow)this.updateShadow(r);
+            for(const r of this.billboards.values())if(r.shadow)this.updateShadow(r);
             const lights=this.roomLights();let lightSeed=1000;
             for(const r of this.models.values())if(r.object){
                 if(r.action?.name)BattleRoomView.libraryRule(r,r.action.name);
                 const motion=r.action?.name,rule=r.rules.find(rule=>rule.trigger==='action'&&rule.name.toLowerCase()===motion?.toLowerCase());
                 const action=r.sequence?.length?this.propAction(r):r.action?{name:rule?.name||motion,frame:r.action.start}:null;
-                if(r.binding&&r.rules.length)R.applyModelAnimation(r.binding,r.rules,{frame:r.sequence?.length?r.animationFrame:this.frame,moving:!!r.moving,dashing:motion==='run',distance:0,scale:r.scale,action,seek:!!this.seekAnimations});
-                this.fireRuleEffects(r,action);this.applyRecoil(r);
-                r.object.updateMatrixWorld(true);
+                if(r.binding&&r.rules.length){R.applyModelAnimation(r.binding,r.rules,{frame:r.sequence?.length?r.animationFrame:this.frame,moving:!!r.moving,dashing:motion==='run',distance:0,scale:r.scale,action,seek:!!this.seekAnimations});r.matricesHeld=false;}
+                this.fireRuleEffects(r,action);
+                if(r.recoil){this.applyRecoil(r);r.matricesHeld=false;}else this.applyRecoil(r);
+                if(!r.matricesHeld){
+                    r.object.updateMatrixWorld(true);
+                    if(r.isStaticProp&&!r.recoil&&!r.dissolve)r.matricesHeld=true;
+                }
                 for(const e of r.effects||[])if(e.type==='light' && this.effectActive(r,e)){
                     const light=R.effectLight(r.object,e);if(light){Object.assign(light,R.animateLight(e.light,this.frame,++lightSeed,light.radius,light.intensity),{id:e.__roomLightId||(e.__roomLightId='fx:'+(++BattleRoomView.lightIds))});lights.push(light);}
                 }
@@ -1476,18 +1500,40 @@
             }finally{cuts();}
         }
         /**
-         * The cuts between stacked maps (Reactor3D.Levels), which every lit material shares, as this room's own map
-         * would have them alone: no openings and no crop, and a closed room's rock past its walls (Levels.rock). They
-         * were whatever the map last drawn had written: the editor's view of the map over the one being edited drew
-         * only the ground round its opening, so a forest map's room showed a patch of itself. Gives back what puts
-         * the shared values back.
+         * The cuts between stacked maps (Reactor3D.Levels) and the map's cutaway (Reactor3D._cutawayUniforms), which
+         * every lit material shares, as this room's own map would have them alone: no openings, no crop, no stale
+         * sight-line or roof cutaway from the map the battle was entered from (which otherwise dithered battlers and
+         * props out whenever they crossed the map's last camera-to-player line), and a closed room's rock past its
+         * walls (Levels.rock). Gives back what puts the shared values back.
          */
         ownLevelCuts(){
-            const L=root.Reactor3D?.Levels,c=L&&L.cut;if(!c)return()=>{};
-            const saved={count:c.rrLvlCount.value,over:Float32Array.from(c.rrLvlOver.value),top:c.rrLvlTop.value,room:Float32Array.from(c.rrLvlRoom.value),rock:Float32Array.from(c.rrLvlRock.value)};
-            c.rrLvlCount.value=0;c.rrLvlOver.value[0]=L.NO_CROP??1e9;c.rrLvlTop.value=-1e9;c.rrLvlRoom.value.fill(0);c.rrLvlRock.value.fill(0);
-            try{L.rock?.(c,this.map);}catch(error){c.rrLvlRock.value.fill(0);}
-            return()=>{c.rrLvlCount.value=saved.count;c.rrLvlOver.value.set(saved.over);c.rrLvlTop.value=saved.top;c.rrLvlRoom.value.set(saved.room);c.rrLvlRock.value.set(saved.rock);};
+            const R=root.Reactor3D,L=R?.Levels,c=L&&L.cut,cut=R?._cutawayUniforms;
+            if(!c&&!cut)return()=>{};
+            const saved=c?{count:c.rrLvlCount.value,over:Float32Array.from(c.rrLvlOver.value),top:c.rrLvlTop.value,room:Float32Array.from(c.rrLvlRoom.value),rock:Float32Array.from(c.rrLvlRock.value)}:null;
+            if(c){
+                c.rrLvlCount.value=0;c.rrLvlOver.value[0]=L.NO_CROP??1e9;c.rrLvlTop.value=-1e9;c.rrLvlRoom.value.fill(0);c.rrLvlRock.value.fill(0);
+                try{L.rock?.(c,this.map);}catch(error){c.rrLvlRock.value.fill(0);}
+            }
+            const savedCut=cut?{top:cut.rrCutTop?.value,radius:cut.rrCutRadius?.value,focusCount:cut.rrCutFocusCount?.value,battle:cut.rrCutBattle?.value,openCount:cut.rrOpenCount?.value,openFeet:cut.rrOpenFeet?.value}:null;
+            if(cut){
+                if(cut.rrCutTop)cut.rrCutTop.value=1e9;
+                if(cut.rrCutRadius)cut.rrCutRadius.value=0;
+                if(cut.rrCutFocusCount)cut.rrCutFocusCount.value=0;
+                if(cut.rrCutBattle)cut.rrCutBattle.value=0;
+                if(cut.rrOpenCount)cut.rrOpenCount.value=0;
+                if(cut.rrOpenFeet)cut.rrOpenFeet.value=0;
+            }
+            return()=>{
+                if(c&&saved){c.rrLvlCount.value=saved.count;c.rrLvlOver.value.set(saved.over);c.rrLvlTop.value=saved.top;c.rrLvlRoom.value.set(saved.room);c.rrLvlRock.value.set(saved.rock);}
+                if(cut&&savedCut){
+                    if(cut.rrCutTop)cut.rrCutTop.value=savedCut.top;
+                    if(cut.rrCutRadius)cut.rrCutRadius.value=savedCut.radius;
+                    if(cut.rrCutFocusCount)cut.rrCutFocusCount.value=savedCut.focusCount;
+                    if(cut.rrCutBattle)cut.rrCutBattle.value=savedCut.battle;
+                    if(cut.rrOpenCount)cut.rrOpenCount.value=savedCut.openCount;
+                    if(cut.rrOpenFeet)cut.rrOpenFeet.value=savedCut.openFeet;
+                }
+            };
         }
         /**
          * The room's picture on the game's context, at this refresh's moment. Where the screen refreshes faster than
@@ -1550,7 +1596,7 @@
                 p.moved=moved&&same&&p.stamp===stamp-1;p.stamp=stamp;
                 list[count++]=p;
             };
-            for(const r of this.models.values())take(r,r.object,r.shadow);
+            for(const r of this.models.values()){if(r.isStaticProp&&r.matricesHeld&&!r.recoil&&!r.dissolve)continue;take(r,r.object,r.shadow);}
             for(const r of this.billboards.values())take(r,r.object,r.shadow);
             list.length=count;
             const c=this.paceCamera||(this.paceCamera={});take(c,this.camera,null);list.length=count-1;
@@ -1648,7 +1694,10 @@
             const shadowed=!!(this.settings.projection!=='2d'&&R.Shadows&&R.claimShadows(this.renderer)&&R.shadowsWanted(this.map));
             if(shadowed!==!!this._shadowed){
                 this._shadowed=shadowed;
-                this.scene.traverse(node=>{for(const m of [node.material].flat().filter(Boolean))if(m.__battleRoomLight){m.dispose();m.needsUpdate=true;root.Reactor3D?.touchMaterial?.(m);}});
+                // Keep each material's live program (no m.dispose()): customProgramCacheKey already separates
+                // `|room-shadows`, so `needsUpdate` lets ShaderWarmup.recompile keep drawing battlers seamlessly
+                // while the new variant compiles instead of hiding every model in the room for seconds mid-stride.
+                this.scene.traverse(node=>{for(const m of [node.material].flat().filter(Boolean))if(m.__battleRoomLight){m.needsUpdate=true;root.Reactor3D?.touchMaterial?.(m);}});
             }
             return shadowed;
         }
