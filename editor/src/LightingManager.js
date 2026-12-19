@@ -2034,7 +2034,18 @@ class LightingManager {
             presets.appendChild(button);
         }
         box.appendChild(presets);
-        this._ambientControls = { level, readout, colour };
+        const flags = this._el('div', 'lit-flags');
+        const effects = {};
+        for (const [key, label] of [['globalIllumination', 'Global Illumination'], ['ambientOcclusion', 'Ambient Occlusion']]) {
+            const wrap = this._el('label');
+            const input = this._input('checkbox', '', field => this._setAmbient({ [key]: field.checked }, true));
+            input.checked = this.map()?.reactor3d?.lighting?.[key] === true;
+            effects[key] = input;
+            wrap.append(input, this._el('span', '', window.I18n?.tText?.(label) || label));
+            flags.appendChild(wrap);
+        }
+        box.appendChild(flags);
+        this._ambientControls = { level, readout, colour, effects };
         return card.section;
     }
 
@@ -2265,7 +2276,10 @@ class LightingManager {
     _syncAmbientControls() {
         if (!this._ambientControls) return;
         const ambient = this.ambient();
-        const { level, readout, colour } = this._ambientControls;
+        const { level, readout, colour, effects = {} } = this._ambientControls;
+        for (const [key, input] of Object.entries(effects)) {
+            input.checked = this.map()?.reactor3d?.lighting?.[key] === true;
+        }
         level.value = String(Math.round(ambient.ambient * 100));
         level.__rrPaint?.();
         readout.textContent = level.value + '%';

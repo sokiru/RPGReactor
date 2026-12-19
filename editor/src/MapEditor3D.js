@@ -7014,6 +7014,7 @@ class MapEditor3D {
         try {
             R3.renderScene(renderer, scene, this.camera);
             if (split) R3.HalfLight.finish(renderer, scene, target, this.camera, split);
+            R3.SurfaceLight?.draw(renderer, target, this.camera, this.currentMap());
             if (haze) R3.HalfHaze.draw(renderer, target, this.camera, haze, split);
         } finally {
             if (split) R3.HalfLight.restore(split);

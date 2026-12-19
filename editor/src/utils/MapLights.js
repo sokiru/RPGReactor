@@ -423,6 +423,9 @@
         if (values && values.ambientColour !== undefined) {
             lighting.ambientColour = colour(values.ambientColour);
         }
+        for (const key of ['globalIllumination', 'ambientOcclusion']) {
+            if (typeof values?.[key] === 'boolean') lighting[key] = values[key];
+        }
         if (values && values.enabled !== undefined) {
             if (values.enabled === null) delete lighting.enabled;
             else lighting.enabled = !!values.enabled;

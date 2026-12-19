@@ -252,6 +252,27 @@ test('placement rejects the lighting panel and space outside the map', () => {
     assert.equal(manager._tileFromClient(500, 100), null);
 });
 
+test('3D lighting switches persist independently, undo cleanly and leave unlit maps unlit by default', () => {
+    const R3 = require('../../runtime/reactor_3d.js');
+    const map = { width: 8, height: 8 };
+    const before = MapLights.snapshot(map);
+    MapLights.setAmbient(map, { globalIllumination: true });
+    const first = MapLights.snapshot(map);
+    MapLights.setAmbient(map, { ambientOcclusion: true });
+    const saved = JSON.parse(JSON.stringify(map));
+    assert.deepEqual(saved.reactor3d.lighting, { globalIllumination: true, ambientOcclusion: true });
+    assert.equal(R3.mapLightingChoice(saved), null);
+    MapLights.restore(map, first);
+    assert.deepEqual(map.reactor3d.lighting, { globalIllumination: true });
+    MapLights.restore(map, before);
+    assert.equal(map.reactor3d.lighting, undefined);
+    // No renderer access or resources for legacy maps, off switches or missing depth.
+    R3.SurfaceLight.draw(null, {}, {}, map);
+    R3.SurfaceLight.draw(null, {}, {}, saved);
+    MapLights.setAmbient(saved, { globalIllumination: false, ambientOcclusion: false });
+    R3.SurfaceLight.draw(null, { depthTexture: {} }, {}, saved);
+});
+
 test('ambient refresh updates the filled rail and readout from the current map, including Day and black', () => {
     const vm = require('node:vm');
     const Manager = vm.runInNewContext(read('src/LightingManager.js') + '\nLightingManager;', {});

@@ -4006,6 +4006,124 @@ Reactor3D.FrustumCullHolders = {
 })();
 
 
+// One screen-space diffuse bounce and contact occlusion. Use the resolved
+// map before haze and upscaling. The map targets contain display-encoded
+// RGBA8, so approximate linear light for accumulation and preserve alpha.
+Reactor3D.SurfaceLight = {
+    maps: new WeakMap(),
+    resources: new WeakMap(),
+    fragment: `
+        uniform sampler2D image;
+        uniform highp sampler2D depths;
+        uniform mat4 inverseProjection;
+        uniform vec2 pixel, projection;
+        uniform bool gi, ao, ortho;
+        varying vec2 coord;
+        vec3 pointAt(vec2 uv, float z) {
+            vec4 p = inverseProjection * vec4(uv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
+            return p.xyz / p.w;
+        }
+        // Use the smaller depth discontinuity on each axis at silhouettes.
+        vec3 tangentAt(vec3 p, vec2 stepUV) {
+            vec2 a = coord + stepUV, b = coord - stepUV;
+            vec3 u = pointAt(a, texture2D(depths, a).r) - p;
+            vec3 v = p - pointAt(b, texture2D(depths, b).r);
+            return abs(u.z) < abs(v.z) ? u : v;
+        }
+        void main() {
+            vec4 base = texture2D(image, coord);
+            float z = texture2D(depths, coord).r;
+            gl_FragColor = base;
+            if (z >= 1.0 || base.a < 0.99) return;
+            vec3 p = pointAt(coord, z);
+            vec3 n = cross(tangentAt(p, vec2(pixel.x, 0.0)), tangentAt(p, vec2(0.0, pixel.y)));
+            n /= max(length(n), 1e-10);
+            const float radius = 1.5; // map tiles
+            vec2 reach = 0.5 * radius * projection / (ortho ? 1.0 : max(-p.z, 0.001));
+            float blocked = 0.0;
+            vec3 bounce = vec3(0.0);
+            vec2 dir = vec2(1.0, 0.0);
+            // Golden-angle disk, denser near contact. Reject distant geometry
+            // and samples on or behind the receiver's tangent plane.
+            for (int i = 0; i < 16; ++i) {
+                dir = mat2(-0.73737, 0.67549, -0.67549, -0.73737) * dir;
+                vec2 uv = coord + pixel * floor(0.5 + dir * reach * ((float(i) + 0.5) / 16.0) / pixel);
+                if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
+                float d = texture2D(depths, uv).r;
+                if (d >= 1.0) continue;
+                vec3 delta = pointAt(uv, d) - p;
+                float dist = length(delta);
+                if (dist >= radius || dist < 0.001) continue;
+                float weight = max(0.0, dot(n, delta) / dist - 0.045) * (1.0 - dist / radius);
+                blocked += weight;
+                if (gi) bounce += weight * pow(texture2D(image, uv).rgb, vec3(2.2));
+            }
+            vec3 light = pow(base.rgb, vec3(2.2));
+            if (ao) light *= 1.0 - min(0.8, blocked * 0.25);
+            if (gi) light += bounce * 0.125 * base.rgb;
+            gl_FragColor.rgb = min(vec3(base.a), pow(light, vec3(1.0 / 2.2)));
+        }`,
+    create(target) {
+        const scratch = new THREE.WebGLRenderTarget(target.width, target.height, {
+            depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
+        });
+        const uniforms = {
+            image: { value: null }, depths: { value: target.depthTexture },
+            inverseProjection: { value: null }, projection: { value: new THREE.Vector2() },
+            pixel: { value: new THREE.Vector2(1 / target.width, 1 / target.height) },
+            gi: { value: false }, ao: { value: false }, ortho: { value: false }
+        };
+        const material = fragmentShader => new THREE.ShaderMaterial({
+            uniforms, fragmentShader, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+            vertexShader: "varying vec2 coord; void main(){ coord = uv; gl_Position = vec4(position.xy, 0., 1.); }"
+        });
+        const shade = material(this.fragment);
+        const copy = material("uniform sampler2D image; varying vec2 coord; void main(){ gl_FragColor = texture2D(image, coord); }");
+        const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), shade);
+        quad.frustumCulled = false;
+        const scene = new THREE.Scene();
+        scene.add(quad);
+        const state = { scratch, uniforms, quad, shade, copy, scene, camera: new THREE.Camera() };
+        this.resources.set(target, state);
+        const release = () => {
+            target.removeEventListener("dispose", release);
+            this.resources.delete(target);
+            scratch.dispose(); shade.dispose(); copy.dispose(); quad.geometry.dispose();
+        };
+        target.addEventListener("dispose", release);
+        return state;
+    },
+    draw(renderer, target, camera, map) {
+        const light = map?.reactor3d?.lighting;
+        const gi = light?.globalIllumination === true, ao = light?.ambientOcclusion === true;
+        if ((!gi && !ao) || light.enabled === false || !target?.depthTexture || camera.reversedDepth) return;
+        const state = this.resources.get(target) || this.create(target);
+        const u = state.uniforms, matrix = camera.projectionMatrix.elements;
+        u.image.value = target.texture;
+        u.depths.value = target.depthTexture;
+        u.inverseProjection.value = camera.projectionMatrixInverse;
+        u.projection.value.set(matrix[0], matrix[5]);
+        u.ortho.value = !!camera.isOrthographicCamera;
+        u.gi.value = gi;
+        u.ao.value = ao;
+        const previous = renderer.getRenderTarget(), clear = renderer.autoClear;
+        // Read and write separate textures. Keep the original depth for haze.
+        renderer.autoClear = false;
+        try {
+            state.quad.material = state.shade;
+            renderer.setRenderTarget(state.scratch);
+            renderer.render(state.scene, state.camera);
+            u.image.value = state.scratch.texture;
+            state.quad.material = state.copy;
+            renderer.setRenderTarget(target);
+            renderer.render(state.scene, state.camera);
+        } finally {
+            renderer.setRenderTarget(previous);
+            renderer.autoClear = clear;
+        }
+    }
+};
+
 Reactor3D.Viewport.prototype.renderInto = function(target, scene, camera) {
     return Reactor3D.EmptyPass.render(this, target, scene, camera, () => {
         this._renderer.resetState();
@@ -4022,6 +4140,7 @@ Reactor3D.Viewport.prototype.renderInto = function(target, scene, camera) {
             Reactor3D._keepLevels = target;
             try { Reactor3D.renderScene(this._renderer, scene, camera); } finally { Reactor3D._keepLevels = null; }
             if (split) Reactor3D.HalfLight.finish(this._renderer, scene, target, camera, split);
+            Reactor3D.SurfaceLight.draw(this._renderer, target, camera, Reactor3D.SurfaceLight.maps.get(scene));
             if (haze) Reactor3D.HalfHaze.draw(this._renderer, target, camera, haze, split);
             Reactor3D.HalfHaze.warmAhead(this._renderer, target);
         } finally {
@@ -10096,6 +10215,7 @@ Reactor3D.InvisibleTiles = {
 };
 
 Reactor3D.MapScene.prototype.build = function(mapData, bitmaps, options) {
+    if (this._scene) Reactor3D.SurfaceLight.maps.set(this._scene, mapData);
     this.clear();
     if (!mapData) return;
 
